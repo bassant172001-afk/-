@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Animated To-Do List</title>
+    <!-- Load Tailwind CSS for utility styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Three.js for 3D graphics -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Load GSAP for high-quality animations -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+    <!-- Load Inter font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+    <style>
+        /* Custom styles to ensure the 3D canvas covers the whole screen and the UI is layered on top */
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            background-color: #000; /* Fallback dark background */
+        }
+        #three-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1; /* Three.js scene as the background */
+            pointer-events: none; /* Allows clicks to pass through to the app if needed */
+        }
+        #app-container {
+            position: relative;
+            z-index: 10; /* To-Do list UI on top of the 3D scene */
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 2rem;
+            backdrop-filter: blur(1px); /* Optional subtle blur over the 3D scene */
+        }
+        /* Custom scrollbar for task list */
+        #task-list::-webkit-scrollbar {
+            width: 6px;
+        }
+        #task-list::-webkit-scrollbar-thumb {
+            background-color: rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+        }
+    </style>
+</head>
+<body class="bg-black text-gray-100">
+
+    <!-- 1. THREE.JS 3D Background Container -->
+    <div id="three-container"></div>
+
+    <!-- 2. TO-DO LIST APPLICATION UI -->
+    <div id="app-container">
+        <!-- 
+            تم إزالة classes "transform scale-0 opacity-0" من هنا 
+            لضمان ظهور البطاقة دائماً حتى لو فشلت رسوميات GSAP لسبب ما،
+            وهذا يساعد في عملية تصحيح الأخطاء.
+        -->
+        <div id="todo-card" class="w-full max-w-lg bg-gray-900/80 p-8 rounded-xl shadow-2xl border border-gray-700/50 transition-all duration-700">
+            <h1 class="text-3xl font-extrabold mb-6 text-white text-center">
+                3D Task Manager
+            </h1>
+
+            <!-- Loading Indicator -->
+            <div id="loading-indicator" class="text-center text-blue-400 mb-4">
+                Initializing Data and 3D Scene...
+            </div>
+
+            <!-- Add Task Input -->
+            <div id="input-area" class="flex gap-2 mb-8 mt-2">
+                <input type="text" id="task-input" placeholder="What needs to be done?"
+                    class="flex-grow p-3 bg-gray-800 text-white rounded-lg border border-gray-700 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+                    maxlength="100">
+                <button id="add-task-btn"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-semibold p-3 rounded-lg shadow-md transition-all duration-300 transform hover:scale-105 disabled:opacity-50" disabled>
+                    Add Task
+                </button>
+            </div>
+
+            <!-- Task List -->
+            <div id="task-list-container" class="max-h-[60vh] overflow-y-auto">
+                <ul id="task-list" class="space-y-3">
+                    <!-- Tasks will be injected here by JavaScript -->
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- 3. JAVASCRIPT LOGIC (Firebase, Three.js, GSAP, To-Do App) -->
+    <script type="module">
+        // Firebase Imports (MUST use the specific version and paths)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, query, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // =================================================================================================
+        // NOTE FOR GITHUB DEPLOYMENT:
+        // This configuration has been set using the user's provided Firebase project details.
+        // =================================================================================================
+        
+        // 1. App ID is set to match the Project ID for data isolation.
+        const appId = 'to-do-list-d6541'; 
+        
+        // 2. User's actual Firebase config object.
+        const firebaseConfig = {
+            apiKey: "AIzaSyAxm8qwI4M5Cd1q99Pb-LtEX7KDlunS1l4",
+            authDomain: "to-do-list-d6541.firebaseapp.com",
+            projectId: "to-do-list-d6541",
+            storageBucket: "to-do-list-d6541.firebasestorage.app",
+            messagingSenderId: "134479905817",
+            appId: "1:134479905817:web:5016c8332d32b12b399688",
+            measurementId: "G-9PWCDY9FJP" // We include this, but it is not used in the app logic
+        };
+        
+        // 3. Since we are deploying to GitHub, we assume __initial_auth_token is not available.
+        const initialAuthToken = null; 
+        
+        // (Fallback check - only used if running in the original Canvas environment)
+        const __env_firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        if (__env_firebaseConfig) {
+             console.log("Using Canvas Environment Firebase Config.");
+             Object.assign(firebaseConfig, __env_firebaseConfig);
+             const __env_appId = typeof __app_id !== 'undefined' ? __app_id : appId;
+             const __env_initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : initialAuthToken;
+             window._runtimeAppId = __env_appId;
+             window._runtimeToken = __env_initialAuthToken;
+
+        } else if (!firebaseConfig.projectId) {
+            console.error("CRITICAL: Firebase configuration is missing. Please check the firebaseConfig object.");
+        }
+        
+        // Use runtime values if available (from Canvas environment) or static values (for GitHub)
+        const RUNTIME_APP_ID = window._runtimeAppId || appId;
+        const RUNTIME_TOKEN = window._runtimeToken || initialAuthToken;
+        
+        let db, auth, userId = null;
+        let isAuthReady = false;
+        const TODO_COLLECTION = 'todos';
+
+        // UI Elements
+        const loadingIndicator = document.getElementById('loading-indicator');
+        const todoCard = document.getElementById('todo-card');
+        const taskInput = document.getElementById('task-input');
+        const addTaskBtn = document.getElementById('add-task-btn');
+        const taskList = document.getElementById('task-list');
+
+        // --- 3D SCENE SETUP (THREE.JS & GSAP) ---
+
+        let scene, camera, renderer, particles, particleCount = 1000;
+        const container = document.getElementById('three-container');
+        const GSAP = window.gsap; // GSAP is globally available
+
+        function initThreeScene() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            container.appendChild(renderer.domElement);
+
+            camera.position.z = 5;
+
+            // Create particles
+            const geometry = new THREE.BufferGeometry();
+            const positions = [];
+            const colors = [];
+            const color = new THREE.Color();
+            const palette = [0x00bcd4, 0x03a9f4, 0x4dd0e1, 0x80deea]; // Teal/Blue palette
+
+            for (let i = 0; i < particleCount; i++) { 
+                // Random position within a large cube
+                positions.push((Math.random() - 0.5) * 50);
+                positions.push((Math.random() - 0.5) * 50);
+                positions.push((Math.random() - 0.5) * 50);
+
+                // Assign random color from palette
+                color.set(palette[Math.floor(Math.random() * palette.length)]);
+                colors.push(color.r, color.g, color.b);
+            }
+
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.05,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                opacity: 0.8
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            // GSAP Animation for Camera/Particles
+            // Animate camera position and rotation for a gentle, high-quality movement
+            GSAP.to(camera.position, {
+                x: 1,
+                y: 1,
+                duration: 20,
+                repeat: -1,
+                yoyo: true,
+                ease: "sine.inOut"
+            });
+            GSAP.to(particles.rotation, {
+                y: Math.PI * 2,
+                duration: 40,
+                repeat: -1,
+                ease: "linear"
+            });
+
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Update Particle positions slightly over time for a "floating" effect
+            particles.rotation.z += 0.0005;
+            particles.rotation.x += 0.0003;
+
+            renderer.render(scene, camera);
+        }
+
+        // --- FIREBASE INITIALIZATION AND AUTH ---
+
+        function showUI() {
+             // GSAP UI Entrance Animation - We no longer use scale:0 but still animate the opacity
+            GSAP.to(todoCard, {
+                opacity: 1,
+                duration: 0.7,
+                ease: "power2.out"
+            });
+            loadingIndicator.style.display = 'none';
+        }
+
+        async function initFirebase() {
+            if (!firebaseConfig.projectId) {
+                console.error("Firebase config not available. Running in local mock mode.");
+                loadingIndicator.textContent = "Error: Firebase configuration is missing. Tasks will not be saved.";
+                showUI(); // Still show the UI card even if Firebase is missing
+                return;
+            }
+
+            try {
+                // Set debug logging for easier setup/testing
+                setLogLevel('debug');
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Handle Authentication
+                await new Promise(resolve => {
+                    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            userId = user.uid;
+                            console.log("Auth success. UID:", userId);
+                        } else {
+                            if (RUNTIME_TOKEN) {
+                                // Correct way to sign in with the token (if running in Canvas)
+                                await signInWithCustomToken(auth, RUNTIME_TOKEN);
+                            } else {
+                                // Sign in anonymously for GitHub deployment
+                                await signInAnonymously(auth);
+                            }
+                            // The onAuthStateChanged listener will fire again with the user object
+                            return;
+                        }
+
+                        isAuthReady = true;
+                        unsubscribe(); // Stop listening after successful initial auth check
+                        resolve();
+                    });
+                });
+
+                // Once auth is ready, set up the real-time listener
+                setupRealtimeListener();
+                taskInput.addEventListener('keydown', handleInputKeydown);
+                addTaskBtn.addEventListener('click', handleAddTask);
+                addTaskBtn.disabled = false;
+                
+            } catch (error) {
+                console.error("Firebase Initialization Error:", error);
+                loadingIndicator.textContent = `Error initializing Firebase: ${error.message}. Tasks may not load/save.`;
+                addTaskBtn.disabled = true; // Disable saving if Firebase failed
+            } finally {
+                showUI(); // Always show the UI card after attempting initialization
+            }
+        }
+
+        // --- FIRESTORE OPERATIONS ---
+
+        function getCollectionPath() {
+            // Private data storage path for this app/user
+            // We use RUNTIME_APP_ID here to support both Canvas env and GitHub static value
+            return `/artifacts/${RUNTIME_APP_ID}/users/${userId}/${TODO_COLLECTION}`;
+        }
+
+        function setupRealtimeListener() {
+            if (!db || !userId) {
+                console.warn("Firestore or User ID not ready for listener setup.");
+                return;
+            }
+            const todosRef = collection(db, getCollectionPath());
+            const q = query(todosRef);
+
+            // Real-time listener for tasks
+            onSnapshot(q, (snapshot) => {
+                const tasks = [];
+                snapshot.forEach(doc => {
+                    tasks.push({ id: doc.id, ...doc.data() });
+                });
+                renderTasks(tasks.sort((a, b) => b.timestamp - a.timestamp)); // Sort by newest first
+            }, (error) => {
+                console.error("Error listening to Firestore:", error);
+                loadingIndicator.textContent = "Failed to load tasks from database.";
+                loadingIndicator.style.display = 'block';
+            });
+        }
+
+        async function handleAddTask() {
+            const text = taskInput.value.trim();
+            if (text === "") return;
+
+            addTaskBtn.disabled = true; // Prevent double submit
+            const newTask = {
+                text: text,
+                completed: false,
+                timestamp: Date.now()
+            };
+
+            try {
+                await addDoc(collection(db, getCollectionPath()), newTask);
+                taskInput.value = ""; // Clear input on success
+            } catch (e) {
+                console.error("Error adding document: ", e);
+            } finally {
+                addTaskBtn.disabled = false;
+            }
+        }
+
+        function handleInputKeydown(event) {
+            if (event.key === 'Enter') {
+                handleAddTask();
+            }
+        }
+
+        async function toggleTaskCompletion(taskId, isCompleted) {
+            try {
+                const taskRef = doc(db, getCollectionPath(), taskId);
+                await updateDoc(taskRef, {
+                    completed: !isCompleted
+                });
+            } catch (e) {
+                console.error("Error toggling completion: ", e);
+            }
+        }
+
+        async function deleteTask(taskId) {
+            try {
+                const taskRef = doc(db, getCollectionPath(), taskId);
+                await deleteDoc(taskRef);
+            } catch (e) {
+                console.error("Error deleting document: ", e);
+            }
+        }
+
+
+        // --- UI RENDERING ---
+
+        function renderTasks(tasks) {
+            taskList.innerHTML = ''; // Clear existing tasks
+
+            if (tasks.length === 0) {
+                taskList.innerHTML = `<li class="text-center p-4 text-gray-500 italic">No tasks yet! Add one above.</li>`;
+                return;
+            }
+
+            tasks.forEach(task => {
+                const listItem = document.createElement('li');
+                listItem.className = `flex items-center justify-between p-3 rounded-lg border transition-all duration-300 ${task.completed ? 'bg-gray-700/50 border-gray-600 line-through text-gray-400' : 'bg-gray-800/80 border-gray-700 hover:bg-gray-700/60'}`;
+
+                // Checkbox and Text Container
+                const textContainer = document.createElement('div');
+                textContainer.className = 'flex items-center flex-grow min-w-0';
+
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = task.completed;
+                checkbox.className = 'w-5 h-5 text-blue-500 bg-gray-600 border-gray-500 rounded focus:ring-blue-500 mr-3 cursor-pointer';
+                checkbox.addEventListener('change', () => toggleTaskCompletion(task.id, task.completed));
+
+                const textSpan = document.createElement('span');
+                textSpan.className = 'truncate text-sm md:text-base';
+                textSpan.textContent = task.text;
+
+                textContainer.appendChild(checkbox);
+                textContainer.appendChild(textSpan);
+
+                // Delete Button
+                const deleteBtn = document.createElement('button');
+                deleteBtn.innerHTML = `
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-red-400 hover:text-red-500 transition-colors" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 100 2v6a1 1 0 100-2V8z" clip-rule="evenodd" />
+                    </svg>
+                `;
+                deleteBtn.title = "Delete Task";
+                deleteBtn.className = 'flex-shrink-0 ml-4 p-1 rounded-full hover:bg-gray-600';
+                deleteBtn.addEventListener('click', () => deleteTask(task.id));
+
+                listItem.appendChild(textContainer);
+                listItem.appendChild(deleteBtn);
+                taskList.appendChild(listItem);
+            });
+        }
+
+
+        // --- STARTUP SEQUENCE ---
+
+        window.onload = function () {
+            // 1. Initialize and animate 3D scene first
+            initThreeScene();
+            animate();
+
+            // 2. Initialize Firebase and application logic
+            initFirebase();
+        }
+
+    </script>
+</body>
+</html>
